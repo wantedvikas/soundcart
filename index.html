@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Soundcart: a 3D game inside a sound</title>
+<meta name="description" content="A whole 3D driving game, 5.6 KB, sent from one phone to another as sound.">
+<link rel="icon" href="docs/logo.svg">
+<meta property="og:title" content="There is a 3D game inside this sound">
+<meta property="og:description" content="One phone plays the sound, the other listens, and the game opens.">
+<meta property="og:image" content="https://wantedvikas.github.io/soundcart/docs/social.png">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;height:100%;overflow:hidden;background:#122c31;color:#fff7e6;font:500 17px/1.4 ui-sans-serif,-apple-system,"Segoe UI",sans-serif}
+main{height:100%;display:flex;flex-direction:column;justify-content:space-between;gap:24px;max-width:480px;margin:auto;padding:max(28px,env(safe-area-inset-top)) 24px max(28px,env(safe-area-inset-bottom))}
+h1{font-size:clamp(38px,11vw,54px);line-height:1.02;letter-spacing:-.03em;margin:0 0 14px;text-wrap:balance}
+p{margin:0;color:#c9d6d0}
+button{font:inherit;font-weight:650;width:100%;height:58px;border:0;border-radius:14px;background:#fac81e;color:#17201f;cursor:pointer}
+button+button,.quiet{margin-top:10px;background:#1f4147;color:#fff7e6}
+button.text{background:none;height:44px;font-weight:500;text-decoration:underline;text-underline-offset:4px;color:#c9d6d0}
+button:focus-visible{outline:3px solid #fff7e6;outline-offset:3px}
+#net{font-size:15px}
+#tiles{display:grid;grid-template-columns:repeat(8,1fr);gap:6px;margin:0 0 20px}
+#tiles i{aspect-ratio:1;background:#1f4147;border-radius:4px;transition:background .15s}
+#tiles i.on{background:#fac81e}
+#wave{width:100%;height:90px;display:block}
+#num{font-size:44px;font-weight:700;letter-spacing:-.03em;font-variant-numeric:tabular-nums;line-height:1.1;color:#fff7e6}
+#play{position:fixed;inset:0;background:#122c31;touch-action:none;user-select:none;-webkit-user-select:none}
+#screen{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+@media (min-aspect-ratio:3/4){#screen{object-fit:contain}}
+#play.new #screen{animation:in .7s cubic-bezier(.2,.8,.2,1)}
+@keyframes in{from{transform:scale(.2);opacity:0}}
+#hint{position:absolute;left:0;right:0;bottom:max(18px,env(safe-area-inset-bottom));text-align:center;color:#fff7e6;text-shadow:0 1px 3px #000a;pointer-events:none}
+@media (prefers-reduced-motion:reduce){#play.new #screen{animation:none}}
+</style>
+</head>
+<body>
+<main id="home">
+  <p id="net"></p>
+  <div><h1>There is a game inside this sound.</h1><p>Open this page on two devices. One plays the sound, the other listens. The game arrives as sound, all 5.6 KB of it.</p><p id="err" role="alert" style="color:#ffb199;margin-top:14px"></p></div>
+  <div><button id="goGet">Listen for the game</button><button id="goSend">Play the sound</button><button id="goHere" class="text">Only one phone? Open the game here</button></div>
+</main>
+<main id="get" hidden>
+  <p id="stat" role="status">Play the sound on the other device, volume up.</p>
+  <div><div id="tiles"></div><p id="num">Listening</p><p id="sub">Hold this device close to the speaker.</p></div>
+  <div><canvas id="wave"></canvas><button class="quiet" id="back">Back</button></div>
+</main>
+<div id="play" hidden><canvas id="screen" width="360" height="640" aria-label="Driving game. Hold the left or right side to steer."></canvas><p id="hint">Hold left or right to steer</p></div>
+<script type="module">
+import { encodeClean, CleanDecoder, RATE, PIECE } from './clean.js';
+const $ = id => document.getElementById(id), show = id => ['home', 'get', 'play'].forEach(s => $(s).hidden = s !== id);
+const net = () => $('net').textContent = navigator.onLine ? 'Works in airplane mode too, once this page is open.' : 'Offline. Listening still works.';
+addEventListener('online', net); addEventListener('offline', net); net();
+const awake = () => navigator.wakeLock?.request('screen').catch(() => {});
+const flow = async (b, S) => new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new S('deflate-raw'))).arrayBuffer());
+
+// ---------- the game: racer.wasm has the rules and the code of the 3D world; this runs both and shows the picture
+let running = 0;
+async function start(packed) {
+  const mod = await WebAssembly.compile(await flow(packed, DecompressionStream));
+  if (WebAssembly.Module.imports(mod).length) throw Error('This is not a game we can trust.');       // no imports = it cannot touch anything outside
+  const g = (await WebAssembly.instantiate(mod)).exports, at = g.memory.grow(2) * 65536, mem = at + 65536, m = new Float32Array(g.memory.buffer, mem, 19), me = ++running;
+  $('screen').replaceWith($('screen').cloneNode()); const cv = $('screen'), gl = cv.getContext('webgl2', { preserveDrawingBuffer: true, alpha: false }); if (!gl) throw Error('This device cannot draw 3D.');
+  const P = gl.createProgram(), world = new TextDecoder().decode(new Uint8Array(g.memory.buffer, at, g.g_code(at, 65536)).slice());
+  for (const [type, src] of [[gl.VERTEX_SHADER, 'void main(){gl_Position=vec4(vec2(gl_VertexID%2,gl_VertexID/2)*4.-1.,0,1);}'], [gl.FRAGMENT_SHADER, world]]) { const s = gl.createShader(type); gl.shaderSource(s, '#version 300 es\n' + src); gl.compileShader(s); gl.attachShader(P, s); }
+  gl.linkProgram(P); if (!gl.getProgramParameter(P, gl.LINK_STATUS)) throw Error('This device cannot draw the 3D world.'); gl.useProgram(P);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA); gl.blendColor(0, 0, 0, .45);      // 45% new picture + 55% of the last: soft edges and motion blur
+  const um = gl.getUniformLocation(P, 'm'), uR = gl.getUniformLocation(P, 'R');
+  let steer = 0, last = performance.now(), dt = 1, slow = 0, wide = 540; show('play'); $('play').className = 'new'; $('hint').hidden = false; awake();
+  const side = e => { steer = e.clientX < innerWidth / 2 ? -1 : 1; $('hint').hidden = true; };
+  $('play').onpointerdown = side; $('play').onpointermove = e => { if (steer) side(e); }; onpointerup = onpointercancel = () => steer = 0;
+  onkeydown = e => { if (e.key === 'ArrowLeft') steer = -1; else if (e.key === 'ArrowRight') steer = 1; else return; $('hint').hidden = true; }; onkeyup = () => steer = 0;
+  const size = w => { cv.width = wide = w; cv.height = Math.round(w * Math.min(2.2, Math.max(16 / 9, innerHeight / innerWidth))); };
+  const step = d => g.g_step(mem, 19, steer, d), draw = () => { gl.viewport(0, 0, cv.width, cv.height); gl.uniform1fv(um, m); gl.uniform2f(uR, cv.width, cv.height); gl.drawArrays(gl.TRIANGLES, 0, 3); };
+  size(540); window.__x.game = { step, draw, size, m, gl, get dt() { return dt; }, get wide() { return wide; }, steer: v => steer = v, stop: () => running++ };
+  // one picture per screen refresh, moved by the (smoothed) real time; a phone that cannot keep up gets fewer pixels
+  (function frame(now) {
+    if (me !== running) return; requestAnimationFrame(frame); dt += (Math.min(3, Math.max(.2, (now - last) * .06)) - dt) * .2; last = now; step(dt); draw();
+    slow = dt > 1.25 ? slow + 1 : 0; if (slow > 30 && wide > 300) { size(Math.round(wide * .85)); slow = 0; }
+    if (location.search.includes('debug')) { $('hint').hidden = false; $('hint').textContent = `${Math.round(60 / dt)} frames a second, ${wide} x ${cv.height}`; }
+  })(last);
+}
+
+// ---------- sound
+let ac; const audio = () => { if (!ac) { const c = ac = new AudioContext({ sampleRate: RATE }); c.onstatechange = () => { if (c === ac && c.state !== 'running') c.resume().catch(() => {}); }; } ac.resume().catch(() => {}); return ac; };
+const shut = () => { ac?.close().catch(() => {}); ac = null; };
+addEventListener('pointerdown', () => ac?.resume().catch(() => {}));          // iPhone can pause sound at the permission pop-up; any tap wakes it
+// The game file is fetched only by the two buttons that need it. A phone that listens never downloads it: it can only come from the sound.
+let file; const load = () => file ||= (async () => { const r = await fetch(new URL('racer.wasm', import.meta.url), { cache: 'no-cache' }); if (!r.ok) throw Error(); return flow(await r.arrayBuffer(), CompressionStream); })().catch(() => { file = null; throw Error('This button needs internet once. Listening does not.'); });
+const wave = async play => encodeClean(await load(), new TextEncoder().encode('game'), 1976, play);
+let node, round = 0;
+$('goSend').onclick = async () => {
+  if (node) return node.stop();
+  if (navigator.audioSession) navigator.audioSession.type = 'playback';       // loudspeaker, plays even with the iPhone silent switch on
+  audio(); awake(); let w; try { w = await wave(round++); } catch (e) { return home(e.message); } const b = ac.createBuffer(1, w.length, RATE); b.copyToChannel(w, 0);
+  node = ac.createBufferSource(); node.buffer = b; node.connect(ac.destination); const t0 = ac.currentTime; node.start();
+  const t = setInterval(() => $('goSend').textContent = `Stop (${Math.max(0, Math.ceil(b.duration - ac.currentTime + t0))} s left)`, 200);
+  node.onended = () => { clearInterval(t); node = null; $('goSend').textContent = 'Play the sound again'; };
+};
+
+let hush = () => {};
+async function listen(stream) {
+  shut(); audio(); await ac.audioWorklet.addModule(URL.createObjectURL(new Blob([`registerProcessor('tap', class extends AudioWorkletProcessor {
+    b = new Float32Array(2048); n = 0;
+    process([i]) { if (i[0]) { this.b.set(i[0], this.n); this.n += i[0].length; if (this.n >= 2048) { this.port.postMessage(this.b.slice()); this.n = 0; } } return true; } })`], { type: 'text/javascript' })));
+  const mic = ac.createMediaStreamSource(stream), tap = new AudioWorkletNode(ac, 'tap'); let level = 0, alive = 0, got = 0;
+  const d = new CleanDecoder({
+    onStart(j) { $('tiles').innerHTML = '<i></i>'.repeat(j.c.k); $('stat').textContent = 'A game is coming in.'; $('sub').textContent = `of ${j.len.toLocaleString('en-US')} bytes. The whole game, graphics too.`; },
+    onPiece(j) { got = j.c.rank; [...$('tiles').children].forEach((t, i) => t.classList.toggle('on', !!j.c.row[i])); $('num').textContent = Math.min(j.len, got * PIECE).toLocaleString('en-US');
+      if (j.done) { const bytes = j.c.bytes(0, j.len); setTimeout(() => { hush(); start(bytes).catch(e => home(e.message)); }, 500); } } });
+  const cv = $('wave'), x = cv.getContext('2d'), bars = []; cv.width = cv.clientWidth * 2; cv.height = 180;
+  tap.port.onmessage = e => { alive++; let p = 0; for (const v of e.data) p += v * v; level = Math.sqrt(p / 2048); d.feed(e.data);
+    bars.push(level); if (bars.length > 60) bars.shift(); x.clearRect(0, 0, cv.width, 180); x.fillStyle = d.job ? '#fac81e' : '#4c777c';
+    bars.forEach((v, i) => { const h = Math.max(4, Math.min(180, 180 * (1 + Math.log10(v + 1e-5) / 3.5))); x.fillRect(i * cv.width / 60, 90 - h / 2, cv.width / 60 - 5, h); }); };
+  let seen = 0; const watch = setInterval(() => { if (alive === seen) { ac?.resume().catch(() => {}); $('stat').textContent = 'The microphone is paused. Tap the screen once.'; } else if (!d.job) $('stat').textContent = level < .002 ? 'Very quiet. Turn the volume up or move closer.' : 'Play the sound on the other device, volume up.';
+    seen = alive; if (location.search.includes('debug')) $('sub').textContent = `level ${level.toFixed(4)} best ${(d.stats.best || 0).toFixed(2)} bursts ${d.stats.bursts} good ${d.stats.good} bad ${d.stats.bad}`; }, 600);
+  hush = () => { clearInterval(watch); tap.port.onmessage = null; stream.getTracks().forEach(t => t.stop()); shut(); hush = () => {}; };
+  mic.connect(tap); tap.connect(ac.destination); window.__x.d = d;             // tap outputs silence
+}
+function home(msg = '') { hush(); running++; show('home'); $('err').textContent = msg; $('tiles').innerHTML = ''; $('num').textContent = 'Listening'; $('sub').textContent = 'Hold this device close to the speaker.'; }
+$('back').onclick = () => home();
+$('goGet').onclick = async () => {
+  node?.stop(); if (!navigator.mediaDevices) return home('The microphone only works on the secure link (it starts with https).');
+  if (navigator.audioSession) navigator.audioSession.type = 'play-and-record';
+  try { const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); show('get'); awake(); await listen(s); }
+  catch (e) { home(e.name === 'NotAllowedError' ? 'Microphone permission is needed to listen.' : e.name === 'NotFoundError' ? 'This device has no microphone. Use it to play the sound.' : 'Could not start the microphone.'); }
+};
+$('goHere').onclick = () => load().then(start).catch(e => home(e.message));
+window.__x = { start, listen, show, wave, get packed() { return load(); } };
+</script>
+</body>
+</html>
